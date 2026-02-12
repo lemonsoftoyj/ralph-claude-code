@@ -73,6 +73,87 @@ teardown() {
 }
 
 # =============================================================================
+# AZURE DEVOPS DETECTION (4 tests)
+# =============================================================================
+
+@test "check_azdo_available returns false when no az command" {
+    if ! command -v az &>/dev/null; then
+        run check_azdo_available
+        assert_failure
+    else
+        skip "az command is available"
+    fi
+}
+
+@test "check_azdo_available returns false when not in git repo" {
+    run check_azdo_available
+    assert_failure
+}
+
+@test "get_azdo_work_item_count returns 0 when Azure DevOps unavailable" {
+    run get_azdo_work_item_count
+    assert_output "0"
+}
+
+@test "_parse_azdo_remote parses dev.azure.com URLs" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://dev.azure.com/myorg/myproject/_git/myrepo" 2>/dev/null || true
+
+    run _parse_azdo_remote
+
+    assert_success
+    [[ "$output" =~ "myorg" ]]
+    [[ "$output" =~ "myproject" ]]
+}
+
+@test "_parse_azdo_remote parses authenticated dev.azure.com URLs" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://user@dev.azure.com/myorg/myproject/_git/myrepo" 2>/dev/null || true
+
+    run _parse_azdo_remote
+
+    assert_success
+    [[ "$output" =~ "myorg" ]]
+    [[ "$output" =~ "myproject" ]]
+}
+
+@test "_parse_azdo_remote parses SSH URLs" {
+    git init >/dev/null 2>&1
+    git remote add origin "git@ssh.dev.azure.com:v3/myorg/myproject/myrepo" 2>/dev/null || true
+
+    run _parse_azdo_remote
+
+    assert_success
+    [[ "$output" =~ "myorg" ]]
+    [[ "$output" =~ "myproject" ]]
+}
+
+@test "_parse_azdo_remote parses visualstudio.com URLs" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://myorg.visualstudio.com/myproject/_git/myrepo" 2>/dev/null || true
+
+    run _parse_azdo_remote
+
+    assert_success
+    [[ "$output" =~ "myorg" ]]
+    [[ "$output" =~ "myproject" ]]
+}
+
+@test "_parse_azdo_remote fails for non-Azure DevOps URLs" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://github.com/user/repo.git" 2>/dev/null || true
+
+    run _parse_azdo_remote
+
+    assert_failure
+}
+
+@test "_parse_azdo_remote fails when not in git repo" {
+    run _parse_azdo_remote
+    assert_failure
+}
+
+# =============================================================================
 # PRD EXTRACTION (6 tests)
 # =============================================================================
 
@@ -253,6 +334,13 @@ EOF
 
     assert_success
     [[ "$output" =~ "Test task" ]]
+}
+
+@test "import_tasks_from_sources handles azdo source gracefully when unavailable" {
+    run import_tasks_from_sources "azdo" "" "" "ralph"
+
+    # azdo won't import anything without az CLI, so fails
+    assert_failure
 }
 
 @test "import_tasks_from_sources handles empty sources" {

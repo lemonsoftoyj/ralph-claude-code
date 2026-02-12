@@ -249,8 +249,26 @@ EOF
     assert_equal "$DETECTED_GIT_GITHUB" "true"
 }
 
+@test "detect_git_info detects Azure DevOps remote" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://dev.azure.com/myorg/myproject/_git/myrepo" 2>/dev/null || true
+
+    detect_git_info
+
+    assert_equal "$DETECTED_GIT_AZDO" "true"
+}
+
+@test "detect_git_info detects visualstudio.com remote as Azure DevOps" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://myorg.visualstudio.com/myproject/_git/myrepo" 2>/dev/null || true
+
+    detect_git_info
+
+    assert_equal "$DETECTED_GIT_AZDO" "true"
+}
+
 # =============================================================================
-# TASK SOURCE DETECTION (2 tests)
+# TASK SOURCE DETECTION (5 tests)
 # =============================================================================
 
 @test "detect_task_sources detects .beads directory" {
@@ -268,6 +286,37 @@ EOF
     detect_task_sources
 
     [[ ${#DETECTED_PRD_FILES[@]} -gt 0 ]]
+}
+
+@test "detect_task_sources detects Azure DevOps remote" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://dev.azure.com/myorg/myproject/_git/myrepo" 2>/dev/null || true
+
+    detect_task_sources
+
+    assert_equal "$DETECTED_AZDO_AVAILABLE" "true"
+    assert_equal "$DETECTED_AZDO_ORG" "myorg"
+    assert_equal "$DETECTED_AZDO_PROJECT" "myproject"
+}
+
+@test "detect_task_sources detects visualstudio.com remote" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://myorg.visualstudio.com/myproject/_git/myrepo" 2>/dev/null || true
+
+    detect_task_sources
+
+    assert_equal "$DETECTED_AZDO_AVAILABLE" "true"
+    assert_equal "$DETECTED_AZDO_ORG" "myorg"
+    assert_equal "$DETECTED_AZDO_PROJECT" "myproject"
+}
+
+@test "detect_task_sources does not detect Azure DevOps for GitHub remote" {
+    git init >/dev/null 2>&1
+    git remote add origin "https://github.com/user/repo.git" 2>/dev/null || true
+
+    detect_task_sources
+
+    assert_equal "$DETECTED_AZDO_AVAILABLE" "false"
 }
 
 # =============================================================================
@@ -299,6 +348,13 @@ EOF
     [[ "$output" =~ "PROJECT_NAME=\"my-project\"" ]]
     [[ "$output" =~ "PROJECT_TYPE=\"typescript\"" ]]
     [[ "$output" =~ "TASK_SOURCES=\"local,beads\"" ]]
+}
+
+@test "generate_ralphrc includes Azure DevOps configuration" {
+    output=$(generate_ralphrc "my-project" "typescript" "azdo,local")
+
+    [[ "$output" =~ "TASK_SOURCES=\"azdo,local\"" ]]
+    [[ "$output" =~ "AZDO_TAG=\"ralph\"" ]]
 }
 
 # =============================================================================

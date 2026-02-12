@@ -53,7 +53,7 @@ SESSION_EXPIRY_HOURS=24
 # =============================================================================
 
 # Where to import tasks from (comma-separated)
-# Options: local, beads, github
+# Options: local, beads, github, azdo
 TASK_SOURCES="local"
 
 # GitHub label for task filtering (when github is in TASK_SOURCES)
@@ -61,6 +61,14 @@ GITHUB_TASK_LABEL="ralph-task"
 
 # Beads filter for task import (when beads is in TASK_SOURCES)
 BEADS_FILTER="status:open"
+
+# Azure DevOps tag for work item filtering (when azdo is in TASK_SOURCES)
+AZDO_TAG="ralph"
+
+# Azure DevOps organization and project (auto-detected from git remote)
+# Override only if auto-detection doesn't work for your setup
+# AZDO_ORG="my-organization"
+# AZDO_PROJECT="my-project"
 
 # =============================================================================
 # CIRCUIT BREAKER THRESHOLDS

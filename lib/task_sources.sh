@@ -258,6 +258,294 @@ get_github_labels() {
 }
 
 # =============================================================================
+# AZURE DEVOPS INTEGRATION
+# =============================================================================
+
+# _parse_azdo_remote - Parse Azure DevOps organization and project from git remote URL
+#
+# Supports:
+#   - https://dev.azure.com/{org}/{project}/_git/{repo}
+#   - git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
+#   - https://{org}.visualstudio.com/{project}/_git/{repo}
+#   - https://{org}@dev.azure.com/{org}/{project}/_git/{repo} (authenticated)
+#
+# Outputs:
+#   Two lines: organization on first line, project on second line
+#
+# Returns:
+#   0 - Successfully parsed
+#   1 - Could not parse
+#
+_parse_azdo_remote() {
+    local remote_url
+    remote_url=$(git remote get-url origin 2>/dev/null || echo "")
+
+    if [[ -z "$remote_url" ]]; then
+        return 1
+    fi
+
+    local org=""
+    local project=""
+
+    # https://{user}@dev.azure.com/{org}/{project}/_git/{repo}
+    # https://dev.azure.com/{org}/{project}/_git/{repo}
+    if [[ "$remote_url" =~ dev\.azure\.com[/:]([^/]+)/([^/]+)/_git ]]; then
+        org="${BASH_REMATCH[1]}"
+        project="${BASH_REMATCH[2]}"
+    fi
+
+    # git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
+    if [[ -z "$org" && "$remote_url" =~ ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/ ]]; then
+        org="${BASH_REMATCH[1]}"
+        project="${BASH_REMATCH[2]}"
+    fi
+
+    # https://{org}.visualstudio.com/{project}/_git/{repo}
+    if [[ -z "$org" && "$remote_url" =~ ([^/.]+)\.visualstudio\.com/([^/]+)/_git ]]; then
+        org="${BASH_REMATCH[1]}"
+        project="${BASH_REMATCH[2]}"
+    fi
+
+    if [[ -n "$org" && -n "$project" ]]; then
+        echo "$org"
+        echo "$project"
+        return 0
+    fi
+
+    return 1
+}
+
+# check_azdo_available - Check if Azure DevOps CLI is available and configured
+#
+# Returns:
+#   0 - Azure DevOps available (az CLI installed, authenticated, DevOps remote detected)
+#   1 - Not available
+#
+check_azdo_available() {
+    # Check for az CLI
+    if ! command -v az &>/dev/null; then
+        return 1
+    fi
+
+    # Check if azure-devops extension is installed
+    if ! az extension show --name azure-devops &>/dev/null 2>&1; then
+        return 1
+    fi
+
+    # Check if authenticated
+    if ! az account show &>/dev/null 2>&1; then
+        return 1
+    fi
+
+    # Check if in a git repo with Azure DevOps remote
+    if ! _parse_azdo_remote &>/dev/null; then
+        return 1
+    fi
+
+    return 0
+}
+
+# fetch_azdo_tasks - Fetch work items from Azure DevOps
+#
+# Parameters:
+#   $1 (tag)   - Tag to filter by (optional, default: "ralph")
+#   $2 (limit) - Maximum number of work items (optional, default: 50)
+#
+# Environment:
+#   AZDO_ORG     - Override auto-detected organization URL
+#   AZDO_PROJECT - Override auto-detected project name
+#
+# Outputs:
+#   Tasks in markdown checkbox format
+#   e.g., "- [ ] [#123] Implement user authentication"
+#
+# Returns:
+#   0 - Success
+#   1 - Error
+#
+fetch_azdo_tasks() {
+    local tag="${1:-ralph}"
+    local limit="${2:-50}"
+
+    # Check if Azure DevOps is available
+    if ! check_azdo_available; then
+        return 1
+    fi
+
+    # Determine org and project
+    local org="${AZDO_ORG:-}"
+    local project="${AZDO_PROJECT:-}"
+
+    if [[ -z "$org" || -z "$project" ]]; then
+        local parsed
+        if parsed=$(_parse_azdo_remote); then
+            local parsed_org parsed_project
+            parsed_org=$(echo "$parsed" | head -1)
+            parsed_project=$(echo "$parsed" | tail -1)
+            org="${org:-$parsed_org}"
+            project="${project:-$parsed_project}"
+        else
+            return 1
+        fi
+    fi
+
+    local org_url="https://dev.azure.com/${org}"
+
+    # Build WIQL query
+    local wiql="SELECT [System.Id], [System.Title], [System.WorkItemType], [System.State] FROM WorkItems WHERE [System.State] NOT IN ('Closed', 'Removed', 'Done') AND [System.Tags] CONTAINS '${tag}' ORDER BY [Microsoft.VSTS.Common.Priority] ASC, [System.Id] ASC"
+
+    # Execute query
+    local json_output
+    if ! json_output=$(az boards query \
+        --wiql "$wiql" \
+        --org "$org_url" \
+        --project "$project" \
+        --output json 2>/dev/null); then
+        return 1
+    fi
+
+    # Parse JSON and format as markdown tasks
+    local tasks=""
+    if command -v jq &>/dev/null; then
+        tasks=$(echo "$json_output" | jq -r --argjson limit "$limit" '
+            .[:$limit] | .[] |
+            "- [ ] [#\(.fields["System.Id"])] \(.fields["System.Title"])"
+        ' 2>/dev/null)
+    fi
+
+    if [[ -n "$tasks" ]]; then
+        echo "$tasks"
+    fi
+
+    return 0
+}
+
+# get_azdo_work_item_count - Get count of active Azure DevOps work items
+#
+# Parameters:
+#   $1 (tag) - Tag to filter by (optional, default: "ralph")
+#
+# Returns:
+#   0 and echoes the count
+#   1 if Azure DevOps unavailable
+#
+get_azdo_work_item_count() {
+    local tag="${1:-ralph}"
+
+    if ! check_azdo_available; then
+        echo "0"
+        return 1
+    fi
+
+    local org="${AZDO_ORG:-}"
+    local project="${AZDO_PROJECT:-}"
+
+    if [[ -z "$org" || -z "$project" ]]; then
+        local parsed
+        if parsed=$(_parse_azdo_remote); then
+            org=$(echo "$parsed" | head -1)
+            project=$(echo "$parsed" | tail -1)
+        else
+            echo "0"
+            return 1
+        fi
+    fi
+
+    local org_url="https://dev.azure.com/${org}"
+    local wiql="SELECT [System.Id] FROM WorkItems WHERE [System.State] NOT IN ('Closed', 'Removed', 'Done') AND [System.Tags] CONTAINS '${tag}'"
+
+    local count
+    if command -v jq &>/dev/null; then
+        count=$(az boards query \
+            --wiql "$wiql" \
+            --org "$org_url" \
+            --project "$project" \
+            --output json 2>/dev/null | jq 'length' 2>/dev/null || echo "0")
+    else
+        count="0"
+    fi
+
+    echo "${count:-0}"
+    return 0
+}
+
+# get_azdo_tags - Get available tags from Azure DevOps project
+#
+# Outputs:
+#   Newline-separated list of tag names
+#
+get_azdo_tags() {
+    if ! check_azdo_available; then
+        return 1
+    fi
+
+    local org="${AZDO_ORG:-}"
+    local project="${AZDO_PROJECT:-}"
+
+    if [[ -z "$org" || -z "$project" ]]; then
+        local parsed
+        if parsed=$(_parse_azdo_remote); then
+            org=$(echo "$parsed" | head -1)
+            project=$(echo "$parsed" | tail -1)
+        else
+            return 1
+        fi
+    fi
+
+    local org_url="https://dev.azure.com/${org}"
+
+    az devops invoke \
+        --area "wit" \
+        --resource "tags" \
+        --org "$org_url" \
+        --route-parameters "project=$project" \
+        --api-version "7.1" \
+        --output json 2>/dev/null | jq -r '.value[].name' 2>/dev/null
+}
+
+# update_azdo_work_item_state - Update work item state in Azure DevOps
+#
+# Parameters:
+#   $1 (work_item_id) - Work item ID
+#   $2 (state)        - New state (e.g., "Active", "Resolved", "Closed")
+#
+# Returns:
+#   0 - Success
+#   1 - Error
+#
+update_azdo_work_item_state() {
+    local work_item_id="$1"
+    local state="$2"
+
+    if [[ -z "$work_item_id" || -z "$state" ]]; then
+        return 1
+    fi
+
+    if ! check_azdo_available; then
+        return 1
+    fi
+
+    local org="${AZDO_ORG:-}"
+
+    if [[ -z "$org" ]]; then
+        local parsed
+        if parsed=$(_parse_azdo_remote); then
+            org=$(echo "$parsed" | head -1)
+        else
+            return 1
+        fi
+    fi
+
+    local org_url="https://dev.azure.com/${org}"
+
+    az boards work-item update \
+        --id "$work_item_id" \
+        --state "$state" \
+        --org "$org_url" \
+        --output json &>/dev/null
+}
+
+# =============================================================================
 # PRD CONVERSION
 # =============================================================================
 
@@ -534,6 +822,21 @@ ${github_tasks}
         fi
     fi
 
+    # Import from Azure DevOps
+    if echo "$sources" | grep -qw "azdo"; then
+        local azdo_tasks
+        local azdo_tag="${4:-ralph}"
+        if azdo_tasks=$(fetch_azdo_tasks "$azdo_tag"); then
+            if [[ -n "$azdo_tasks" ]]; then
+                all_tasks="${all_tasks}
+# Tasks from Azure DevOps
+${azdo_tasks}
+"
+                ((source_count++))
+            fi
+        fi
+    fi
+
     # Import from PRD
     if echo "$sources" | grep -qw "prd"; then
         if [[ -n "$prd_file" && -f "$prd_file" ]]; then
@@ -570,6 +873,12 @@ export -f check_github_available
 export -f fetch_github_tasks
 export -f get_github_issue_count
 export -f get_github_labels
+export -f _parse_azdo_remote
+export -f check_azdo_available
+export -f fetch_azdo_tasks
+export -f get_azdo_work_item_count
+export -f get_azdo_tags
+export -f update_azdo_work_item_state
 export -f extract_prd_tasks
 export -f convert_prd_with_claude
 export -f normalize_tasks

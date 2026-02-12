@@ -76,7 +76,7 @@ Ralph is an implementation of the Geoffrey Huntley's technique for Claude Code t
 - Added `ralph-enable` interactive wizard for enabling Ralph in existing projects
 - 5-phase wizard: Environment Detection → Task Source Selection → Configuration → File Generation → Verification
 - Auto-detects project type (TypeScript, Python, Rust, Go) and framework (Next.js, FastAPI, Django)
-- Imports tasks from beads, GitHub Issues, or PRD documents
+- Imports tasks from beads, GitHub Issues, Azure DevOps Work Items, or PRD documents
 - Added `ralph-enable-ci` non-interactive version for CI/automation
 - New library components: `enable_core.sh`, `wizard_utils.sh`, `task_sources.sh`
 
@@ -187,6 +187,7 @@ ralph-enable
 # Or with specific task source
 ralph-enable --from beads
 ralph-enable --from github --label "sprint-1"
+ralph-enable --from azdo --tag "ralph"
 ralph-enable --from prd ./docs/requirements.md
 
 # Start autonomous development
@@ -329,7 +330,7 @@ ralph-enable
 
 **The wizard:**
 1. **Detects Environment** - Identifies project type (TypeScript, Python, etc.) and framework
-2. **Selects Task Sources** - Choose from beads, GitHub Issues, or PRD documents
+2. **Selects Task Sources** - Choose from beads, GitHub Issues, Azure DevOps Work Items, or PRD documents
 3. **Configures Settings** - Set tool permissions and loop parameters
 4. **Generates Files** - Creates `.ralph/` directory and `.ralphrc` configuration
 5. **Verifies Setup** - Confirms all files are created correctly
@@ -338,9 +339,42 @@ ralph-enable
 ```bash
 ralph-enable-ci                              # Sensible defaults
 ralph-enable-ci --from github               # Import from GitHub Issues
+ralph-enable-ci --from azdo --tag "ralph"   # Import from Azure DevOps
 ralph-enable-ci --project-type typescript   # Override detection
 ralph-enable-ci --json                      # Machine-readable output
 ```
+
+### Azure DevOps Integration
+
+Ralph can import work items from Azure DevOps Boards using the `az` CLI. Add the `"ralph"` tag to any work item in Azure DevOps, and Ralph will automatically pick it up as a task.
+
+**Prerequisites:**
+- Azure CLI (`az`) installed with the `azure-devops` extension
+- Authenticated via `az login`
+- Git remote pointing to an Azure DevOps repository
+
+**Setup:**
+```bash
+# Enable Ralph with Azure DevOps tasks
+ralph-enable --from azdo --tag "ralph"
+
+# Or in CI/CD pipelines
+ralph-enable-ci --from azdo --tag "sprint-1"
+```
+
+**Configuration (`.ralphrc`):**
+```bash
+TASK_SOURCES="azdo,local"
+AZDO_TAG="ralph"           # Tag filter for work items
+# AZDO_ORG="my-org"        # Auto-detected from git remote
+# AZDO_PROJECT="my-project" # Auto-detected from git remote
+```
+
+**Supported Azure DevOps URL formats:**
+- `https://dev.azure.com/{org}/{project}/_git/{repo}`
+- `https://{user}@dev.azure.com/{org}/{project}/_git/{repo}`
+- `git@ssh.dev.azure.com:v3/{org}/{project}/{repo}`
+- `https://{org}.visualstudio.com/{project}/_git/{repo}`
 
 ## Importing Existing Requirements
 

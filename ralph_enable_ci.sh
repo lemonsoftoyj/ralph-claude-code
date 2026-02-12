@@ -50,6 +50,7 @@ FORCE_OVERWRITE=false
 TASK_SOURCE=""
 PRD_FILE=""
 GITHUB_LABEL="ralph-task"
+AZDO_TAG="ralph"
 PROJECT_NAME=""
 PROJECT_TYPE=""
 OUTPUT_JSON=false
@@ -70,9 +71,10 @@ Ralph Enable CI - Non-Interactive Version for Automation
 Usage: ralph enable-ci [OPTIONS]
 
 Options:
-    --from <source>       Import tasks from: beads, github, prd, none
+    --from <source>       Import tasks from: beads, github, azdo, prd, none
     --prd <file>          PRD file to convert (when --from prd)
     --label <label>       GitHub label filter (default: ralph-task)
+    --tag <tag>           Azure DevOps tag filter (default: ralph)
     --project-name <name> Override detected project name
     --project-type <type> Override detected type (typescript, python, etc.)
     --force               Overwrite existing .ralph/ configuration
@@ -98,6 +100,9 @@ Examples:
 
     # Enable with GitHub issues
     ralph enable-ci --from github --label "sprint-1"
+
+    # Enable with Azure DevOps work items
+    ralph enable-ci --from azdo --tag "ralph"
 
     # Enable with PRD conversion
     ralph enable-ci --from prd --prd docs/requirements.md
@@ -152,6 +157,15 @@ parse_arguments() {
                     shift 2
                 else
                     output_error "--label requires a label name"
+                    exit $ENABLE_INVALID_ARGS
+                fi
+                ;;
+            --tag)
+                if [[ -n "$2" && ! "$2" =~ ^-- ]]; then
+                    AZDO_TAG="$2"
+                    shift 2
+                else
+                    output_error "--tag requires a tag name"
                     exit $ENABLE_INVALID_ARGS
                 fi
                 ;;
@@ -310,6 +324,9 @@ main() {
         elif [[ "$DETECTED_GITHUB_AVAILABLE" == "true" ]]; then
             TASK_SOURCE="github"
             output_message "Auto-detected task source: github"
+        elif [[ "$DETECTED_AZDO_AVAILABLE" == "true" ]]; then
+            TASK_SOURCE="azdo"
+            output_message "Auto-detected task source: azdo"
         elif [[ ${#DETECTED_PRD_FILES[@]} -gt 0 ]]; then
             TASK_SOURCE="prd"
             PRD_FILE="${DETECTED_PRD_FILES[0]}"
@@ -335,6 +352,13 @@ main() {
                 imported_tasks="$github_tasks"
                 TASKS_IMPORTED=$(echo "$imported_tasks" | grep -c '^\- \[' || echo "0")
                 output_message "Imported $TASKS_IMPORTED tasks from GitHub"
+            fi
+            ;;
+        azdo)
+            if azdo_tasks=$(fetch_azdo_tasks "$AZDO_TAG" 2>/dev/null); then
+                imported_tasks="$azdo_tasks"
+                TASKS_IMPORTED=$(echo "$imported_tasks" | grep -c '^\- \[' || echo "0")
+                output_message "Imported $TASKS_IMPORTED tasks from Azure DevOps"
             fi
             ;;
         prd)

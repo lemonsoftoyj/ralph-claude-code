@@ -394,11 +394,13 @@ detect_project_context() {
 export DETECTED_GIT_REPO="false"
 export DETECTED_GIT_REMOTE=""
 export DETECTED_GIT_GITHUB="false"
+export DETECTED_GIT_AZDO="false"
 
 detect_git_info() {
     DETECTED_GIT_REPO="false"
     DETECTED_GIT_REMOTE=""
     DETECTED_GIT_GITHUB="false"
+    DETECTED_GIT_AZDO="false"
 
     # Check if in git repo
     if git rev-parse --git-dir &>/dev/null; then
@@ -410,6 +412,11 @@ detect_git_info() {
         # Check if GitHub
         if [[ "$DETECTED_GIT_REMOTE" == *"github.com"* ]]; then
             DETECTED_GIT_GITHUB="true"
+        fi
+
+        # Check if Azure DevOps
+        if [[ "$DETECTED_GIT_REMOTE" == *"dev.azure.com"* || "$DETECTED_GIT_REMOTE" == *"visualstudio.com"* ]]; then
+            DETECTED_GIT_AZDO="true"
         fi
     fi
 }
@@ -423,11 +430,17 @@ detect_git_info() {
 #
 export DETECTED_BEADS_AVAILABLE="false"
 export DETECTED_GITHUB_AVAILABLE="false"
+export DETECTED_AZDO_AVAILABLE="false"
+export DETECTED_AZDO_ORG=""
+export DETECTED_AZDO_PROJECT=""
 declare -a DETECTED_PRD_FILES=()
 
 detect_task_sources() {
     DETECTED_BEADS_AVAILABLE="false"
     DETECTED_GITHUB_AVAILABLE="false"
+    DETECTED_AZDO_AVAILABLE="false"
+    DETECTED_AZDO_ORG=""
+    DETECTED_AZDO_PROJECT=""
     DETECTED_PRD_FILES=()
 
     # Check for beads
@@ -438,6 +451,26 @@ detect_task_sources() {
     # Check for GitHub (reuse git detection)
     detect_git_info
     DETECTED_GITHUB_AVAILABLE="$DETECTED_GIT_GITHUB"
+
+    # Check for Azure DevOps
+    if [[ "$DETECTED_GIT_REPO" == "true" ]]; then
+        local remote_url="$DETECTED_GIT_REMOTE"
+        if [[ "$remote_url" == *"dev.azure.com"* || "$remote_url" == *"visualstudio.com"* ]]; then
+            DETECTED_AZDO_AVAILABLE="true"
+
+            # Parse org and project from remote URL
+            if [[ "$remote_url" =~ dev\.azure\.com[/:]([^/]+)/([^/]+)/_git ]]; then
+                DETECTED_AZDO_ORG="${BASH_REMATCH[1]}"
+                DETECTED_AZDO_PROJECT="${BASH_REMATCH[2]}"
+            elif [[ "$remote_url" =~ ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/ ]]; then
+                DETECTED_AZDO_ORG="${BASH_REMATCH[1]}"
+                DETECTED_AZDO_PROJECT="${BASH_REMATCH[2]}"
+            elif [[ "$remote_url" =~ ([^/.]+)\.visualstudio\.com/([^/]+)/_git ]]; then
+                DETECTED_AZDO_ORG="${BASH_REMATCH[1]}"
+                DETECTED_AZDO_PROJECT="${BASH_REMATCH[2]}"
+            fi
+        fi
+    fi
 
     # Search for PRD/spec files
     local search_dirs=("docs" "specs" "." "requirements")
@@ -693,10 +726,13 @@ SESSION_CONTINUITY=true
 SESSION_EXPIRY_HOURS=24
 
 # Task sources (for ralph enable --sync)
-# Options: local, beads, github (comma-separated for multiple)
+# Options: local, beads, github, azdo (comma-separated for multiple)
 TASK_SOURCES="${task_sources}"
 GITHUB_TASK_LABEL="ralph-task"
 BEADS_FILTER="status:open"
+AZDO_TAG="ralph"
+# AZDO_ORG=""        # Auto-detected from git remote, override if needed
+# AZDO_PROJECT=""    # Auto-detected from git remote, override if needed
 
 # Circuit breaker thresholds
 CB_NO_PROGRESS_THRESHOLD=3
@@ -785,6 +821,9 @@ enable_ralph_in_directory() {
     fi
     if [[ "$DETECTED_GITHUB_AVAILABLE" == "true" ]]; then
         task_sources="github,$task_sources"
+    fi
+    if [[ "$DETECTED_AZDO_AVAILABLE" == "true" ]]; then
+        task_sources="azdo,$task_sources"
     fi
 
     # Generate .ralphrc

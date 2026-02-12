@@ -43,6 +43,7 @@ SKIP_TASKS=false
 TASK_SOURCE=""
 PRD_FILE=""
 GITHUB_LABEL=""
+AZDO_TAG=""
 NON_INTERACTIVE=false
 SHOW_HELP=false
 
@@ -60,9 +61,10 @@ Ralph Enable - Add Ralph to Existing Projects
 Usage: ralph enable [OPTIONS]
 
 Options:
-    --from <source>     Import tasks from: beads, github, prd
+    --from <source>     Import tasks from: beads, github, azdo, prd
     --prd <file>        PRD file to convert (when --from prd)
     --label <label>     GitHub label filter (when --from github)
+    --tag <tag>         Azure DevOps tag filter (when --from azdo, default: ralph)
     --force             Overwrite existing .ralph/ configuration
     --skip-tasks        Skip task import, use default templates
     --non-interactive   Run with defaults (no prompts)
@@ -80,6 +82,9 @@ Examples:
     # Import from GitHub issues with label
     ralph enable --from github --label "ralph-task"
 
+    # Import from Azure DevOps work items with tag
+    ralph enable --from azdo --tag "ralph"
+
     # Convert a PRD document
     ralph enable --from prd --prd ./docs/requirements.md
 
@@ -91,7 +96,7 @@ Examples:
 
 What this command does:
     1. Detects your project type (TypeScript, Python, etc.)
-    2. Identifies available task sources (beads, GitHub, PRDs)
+    2. Identifies available task sources (beads, GitHub, Azure DevOps, PRDs)
     3. Imports tasks from selected sources
     4. Creates .ralph/ configuration directory
     5. Generates PROMPT.md, fix_plan.md, AGENT.md
@@ -139,6 +144,15 @@ parse_arguments() {
                     shift 2
                 else
                     echo "Error: --label requires a label name" >&2
+                    exit $ENABLE_INVALID_ARGS
+                fi
+                ;;
+            --tag)
+                if [[ -n "$2" && ! "$2" =~ ^-- ]]; then
+                    AZDO_TAG="$2"
+                    shift 2
+                else
+                    echo "Error: --tag requires a tag name" >&2
                     exit $ENABLE_INVALID_ARGS
                 fi
                 ;;
@@ -227,6 +241,9 @@ phase_environment_detection() {
         if [[ "$DETECTED_GIT_GITHUB" == "true" ]]; then
             print_detection_result "GitHub remote" "Yes" "true"
         fi
+        if [[ "$DETECTED_GIT_AZDO" == "true" ]]; then
+            print_detection_result "Azure DevOps remote" "Yes" "true"
+        fi
     else
         print_detection_result "Git repository" "No" "false"
     fi
@@ -244,6 +261,11 @@ phase_environment_detection() {
         local gh_count
         gh_count=$(get_github_issue_count)
         print_detection_result "GitHub Issues" "$gh_count open issues" "true"
+    fi
+    if [[ "$DETECTED_AZDO_AVAILABLE" == "true" ]]; then
+        local azdo_count
+        azdo_count=$(get_azdo_work_item_count "${AZDO_TAG:-ralph}")
+        print_detection_result "Azure DevOps" "$azdo_count work items (tag: ${AZDO_TAG:-ralph})" "true"
     fi
     if [[ ${#DETECTED_PRD_FILES[@]} -gt 0 ]]; then
         print_detection_result "PRD files" "${#DETECTED_PRD_FILES[@]} found" "true"
@@ -278,6 +300,7 @@ phase_task_source_selection() {
         local auto_sources=""
         [[ "$DETECTED_BEADS_AVAILABLE" == "true" ]] && auto_sources="beads"
         [[ "$DETECTED_GITHUB_AVAILABLE" == "true" ]] && auto_sources="${auto_sources:+$auto_sources }github"
+        [[ "$DETECTED_AZDO_AVAILABLE" == "true" ]] && auto_sources="${auto_sources:+$auto_sources }azdo"
         SELECTED_SOURCES="$auto_sources"
         echo "Auto-selected sources: ${SELECTED_SOURCES:-none}"
         return 0
@@ -299,6 +322,13 @@ phase_task_source_selection() {
         gh_count=$(get_github_issue_count)
         options+=("Import from GitHub Issues ($gh_count issues)")
         option_keys+=("github")
+    fi
+
+    if [[ "$DETECTED_AZDO_AVAILABLE" == "true" ]]; then
+        local azdo_count
+        azdo_count=$(get_azdo_work_item_count "${AZDO_TAG:-ralph}")
+        options+=("Import from Azure DevOps ($azdo_count work items)")
+        option_keys+=("azdo")
     fi
 
     if [[ ${#DETECTED_PRD_FILES[@]} -gt 0 ]]; then
@@ -367,6 +397,17 @@ phase_configuration() {
         fi
     fi
 
+    # Azure DevOps tag (if Azure DevOps selected)
+    if echo "$SELECTED_SOURCES" | grep -qw "azdo"; then
+        if [[ -n "$AZDO_TAG" ]]; then
+            CONFIG_AZDO_TAG="$AZDO_TAG"
+        elif [[ "$NON_INTERACTIVE" != "true" ]]; then
+            CONFIG_AZDO_TAG=$(prompt_text "Azure DevOps work item tag filter" "ralph")
+        else
+            CONFIG_AZDO_TAG="ralph"
+        fi
+    fi
+
     # PRD file selection (if PRD selected)
     if echo "$SELECTED_SOURCES" | grep -qw "prd"; then
         if [[ -n "$PRD_FILE" ]]; then
@@ -419,6 +460,15 @@ phase_file_generation() {
             fi
         fi
 
+        if echo "$SELECTED_SOURCES" | grep -qw "azdo"; then
+            local azdo_tasks
+            if azdo_tasks=$(fetch_azdo_tasks "$CONFIG_AZDO_TAG"); then
+                imported_tasks="${imported_tasks}${azdo_tasks}
+"
+                print_success "Imported tasks from Azure DevOps"
+            fi
+        fi
+
         if echo "$SELECTED_SOURCES" | grep -qw "prd"; then
             if [[ -n "$CONFIG_PRD_FILE" && -f "$CONFIG_PRD_FILE" ]]; then
                 local prd_tasks
@@ -457,6 +507,11 @@ phase_file_generation() {
         # Update GitHub label if set
         if [[ -n "$CONFIG_GITHUB_LABEL" ]]; then
             awk -v val="$CONFIG_GITHUB_LABEL" '/^GITHUB_TASK_LABEL=/{$0="GITHUB_TASK_LABEL=\""val"\""}1' .ralphrc > .ralphrc.tmp && mv .ralphrc.tmp .ralphrc
+        fi
+
+        # Update Azure DevOps tag if set
+        if [[ -n "${CONFIG_AZDO_TAG:-}" ]]; then
+            awk -v val="$CONFIG_AZDO_TAG" '/^AZDO_TAG=/{$0="AZDO_TAG=\""val"\""}1' .ralphrc > .ralphrc.tmp && mv .ralphrc.tmp .ralphrc
         fi
     fi
 
