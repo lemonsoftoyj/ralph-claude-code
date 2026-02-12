@@ -16,6 +16,7 @@ source "$SCRIPT_DIR/lib/date_utils.sh"
 source "$SCRIPT_DIR/lib/timeout_utils.sh"
 source "$SCRIPT_DIR/lib/response_analyzer.sh"
 source "$SCRIPT_DIR/lib/circuit_breaker.sh"
+source "$SCRIPT_DIR/lib/task_sources.sh"
 
 # Configuration
 # Ralph-specific files live in .ralph/ subfolder
@@ -114,6 +115,10 @@ RALPHRC_LOADED=false
 #   - CB_SAME_ERROR_THRESHOLD
 #   - CB_OUTPUT_DECLINE_THRESHOLD
 #   - RALPH_VERBOSE
+#   - TASK_SOURCES (comma-separated: local, azdo, github, beads)
+#   - AZDO_TAG, AZDO_ORG, AZDO_PROJECT
+#   - GITHUB_TASK_LABEL
+#   - BEADS_FILTER
 #
 load_ralphrc() {
     if [[ ! -f "$RALPHRC_FILE" ]]; then
@@ -153,6 +158,197 @@ load_ralphrc() {
 
     RALPHRC_LOADED=true
     return 0
+}
+
+# =============================================================================
+# TASK SOURCE SYNC (Azure DevOps, GitHub, Beads)
+# =============================================================================
+
+# sync_tasks_from_sources - Sync tasks from external sources into fix_plan.md
+#
+# Reads TASK_SOURCES from .ralphrc and fetches work items from configured sources.
+# New work items are appended to fix_plan.md if not already present.
+# This enables "turnkey" integration: tag a work item → Ralph picks it up.
+#
+# Supported sources: azdo (Azure DevOps), github, beads
+#
+# Returns:
+#   0 - Success (or no sync needed)
+#   1 - Error during sync
+#
+sync_tasks_from_sources() {
+    local sources="${TASK_SOURCES:-local}"
+
+    # Skip sync if source is only "local" or "none"
+    if [[ "$sources" == "local" || "$sources" == "none" ]]; then
+        return 0
+    fi
+
+    local fix_plan="$RALPH_DIR/fix_plan.md"
+    local synced_count=0
+
+    # Sync from Azure DevOps
+    if echo "$sources" | grep -qw "azdo"; then
+        local azdo_tag="${AZDO_TAG:-ralph}"
+
+        if check_azdo_available 2>/dev/null; then
+            log_status "INFO" "🔄 Syncing tasks from Azure DevOps (tag: $azdo_tag)..."
+
+            local azdo_tasks
+            if azdo_tasks=$(fetch_azdo_tasks "$azdo_tag" 50 2>/dev/null); then
+                if [[ -n "$azdo_tasks" ]]; then
+                    # Process each task and add if not already in fix_plan.md
+                    while IFS= read -r task_line; do
+                        [[ -z "$task_line" ]] && continue
+
+                        # Extract work item ID from line: "- [ ] [#123] Title"
+                        local wi_id
+                        wi_id=$(echo "$task_line" | grep -oE '#[0-9]+' | head -1)
+
+                        if [[ -n "$wi_id" ]]; then
+                            # Check if this work item is already in fix_plan.md
+                            if [[ -f "$fix_plan" ]] && grep -qF "$wi_id" "$fix_plan" 2>/dev/null; then
+                                [[ "$VERBOSE_PROGRESS" == "true" ]] && log_status "INFO" "  ⏭  $wi_id already in fix_plan.md, skipping"
+                                continue
+                            fi
+
+                            # Add new task to fix_plan.md
+                            _append_task_to_fix_plan "$fix_plan" "$task_line"
+                            ((synced_count++))
+                            log_status "INFO" "  ➕ Added $wi_id from Azure DevOps"
+                        fi
+                    done <<< "$azdo_tasks"
+                else
+                    [[ "$VERBOSE_PROGRESS" == "true" ]] && log_status "INFO" "  No work items found with tag '$azdo_tag'"
+                fi
+            else
+                log_status "WARN" "  Failed to fetch tasks from Azure DevOps"
+            fi
+        else
+            log_status "WARN" "Azure DevOps not available (check: az CLI, azure-devops extension, az login, git remote)"
+        fi
+    fi
+
+    # Sync from GitHub
+    if echo "$sources" | grep -qw "github"; then
+        local github_label="${GITHUB_TASK_LABEL:-ralph-task}"
+
+        if check_github_available 2>/dev/null; then
+            log_status "INFO" "🔄 Syncing tasks from GitHub (label: $github_label)..."
+
+            local github_tasks
+            if github_tasks=$(fetch_github_tasks "$github_label" 50 2>/dev/null); then
+                if [[ -n "$github_tasks" ]]; then
+                    while IFS= read -r task_line; do
+                        [[ -z "$task_line" ]] && continue
+
+                        local issue_id
+                        issue_id=$(echo "$task_line" | grep -oE '#[0-9]+' | head -1)
+
+                        if [[ -n "$issue_id" ]]; then
+                            if [[ -f "$fix_plan" ]] && grep -qF "$issue_id" "$fix_plan" 2>/dev/null; then
+                                continue
+                            fi
+
+                            _append_task_to_fix_plan "$fix_plan" "$task_line"
+                            ((synced_count++))
+                            log_status "INFO" "  ➕ Added $issue_id from GitHub"
+                        fi
+                    done <<< "$github_tasks"
+                fi
+            else
+                log_status "WARN" "  Failed to fetch tasks from GitHub"
+            fi
+        else
+            [[ "$VERBOSE_PROGRESS" == "true" ]] && log_status "WARN" "GitHub not available (check: gh CLI, authentication, git remote)"
+        fi
+    fi
+
+    # Sync from Beads
+    if echo "$sources" | grep -qw "beads"; then
+        local beads_filter="${BEADS_FILTER:-status:open}"
+
+        if check_beads_available 2>/dev/null; then
+            log_status "INFO" "🔄 Syncing tasks from Beads..."
+
+            local beads_tasks
+            if beads_tasks=$(fetch_beads_tasks "$beads_filter" 2>/dev/null); then
+                if [[ -n "$beads_tasks" ]]; then
+                    while IFS= read -r task_line; do
+                        [[ -z "$task_line" ]] && continue
+
+                        local bead_id
+                        bead_id=$(echo "$task_line" | grep -oE '\[[a-z]+-[a-z0-9]+\]' | head -1)
+
+                        if [[ -n "$bead_id" ]]; then
+                            if [[ -f "$fix_plan" ]] && grep -qF "$bead_id" "$fix_plan" 2>/dev/null; then
+                                continue
+                            fi
+
+                            _append_task_to_fix_plan "$fix_plan" "$task_line"
+                            ((synced_count++))
+                            log_status "INFO" "  ➕ Added $bead_id from Beads"
+                        fi
+                    done <<< "$beads_tasks"
+                fi
+            fi
+        fi
+    fi
+
+    if [[ $synced_count -gt 0 ]]; then
+        log_status "SUCCESS" "🔄 Synced $synced_count new task(s) from external sources"
+    else
+        [[ "$VERBOSE_PROGRESS" == "true" ]] && log_status "INFO" "No new tasks to sync from external sources"
+    fi
+
+    return 0
+}
+
+# _append_task_to_fix_plan - Add a task line to fix_plan.md in the correct section
+#
+# Parameters:
+#   $1 (fix_plan) - Path to fix_plan.md
+#   $2 (task_line) - The task line to add (e.g., "- [ ] [#123] Title")
+#
+_append_task_to_fix_plan() {
+    local fix_plan="$1"
+    local task_line="$2"
+
+    # Create fix_plan.md if it doesn't exist
+    if [[ ! -f "$fix_plan" ]]; then
+        cat > "$fix_plan" << 'FIXPLANEOF'
+# Fix Plan
+
+## Tasks (synced from external sources)
+
+FIXPLANEOF
+    fi
+
+    # Try to insert before "## Completed" section if it exists
+    if grep -q "^## Completed" "$fix_plan" 2>/dev/null; then
+        # Insert the task line before the "## Completed" section
+        # Use a temp file for portability (BSD sed vs GNU sed)
+        local tmpfile
+        tmpfile=$(mktemp)
+        awk -v task="$task_line" '
+            /^## Completed/ { print task; print "" }
+            { print }
+        ' "$fix_plan" > "$tmpfile"
+        mv "$tmpfile" "$fix_plan"
+    # Try to insert before "## Notes" section
+    elif grep -q "^## Notes" "$fix_plan" 2>/dev/null; then
+        local tmpfile
+        tmpfile=$(mktemp)
+        awk -v task="$task_line" '
+            /^## Notes/ { print task; print "" }
+            { print }
+        ' "$fix_plan" > "$tmpfile"
+        mv "$tmpfile" "$fix_plan"
+    else
+        # Just append to end of file
+        echo "" >> "$fix_plan"
+        echo "$task_line" >> "$fix_plan"
+    fi
 }
 
 # Colors for terminal output
@@ -623,6 +819,12 @@ build_loop_context() {
         if [[ "$cb_state" != "CLOSED" && "$cb_state" != "null" && -n "$cb_state" ]]; then
             context+="Circuit breaker: ${cb_state}. "
         fi
+    fi
+
+    # Add task source info
+    local sources="${TASK_SOURCES:-local}"
+    if [[ "$sources" != "local" && "$sources" != "none" ]]; then
+        context+="Task sources: ${sources}. "
     fi
 
     # Add previous loop summary (truncated)
@@ -1476,7 +1678,11 @@ main() {
         init_call_tracking
         
         log_status "LOOP" "=== Starting Loop #$loop_count ==="
-        
+
+        # Sync tasks from external sources (Azure DevOps, GitHub, Beads)
+        # This enables "turnkey" integration: tag a work item → Ralph picks it up
+        sync_tasks_from_sources || true
+
         # Check circuit breaker before attempting execution
         if should_halt_execution; then
             reset_session "circuit_breaker_open"
@@ -1635,6 +1841,15 @@ Options:
     --circuit-status        Show circuit breaker status and exit
     --auto-reset-circuit    Auto-reset circuit breaker on startup (bypasses cooldown)
     --reset-session         Reset session state and exit (clears session continuity)
+    --sync                  Sync tasks from external sources and exit (Azure DevOps, GitHub, Beads)
+
+Task Source Options:
+    Tasks are automatically synced from external sources before each loop iteration.
+    Configure task sources in .ralphrc:
+      TASK_SOURCES="azdo"       # Azure DevOps work items (use "azdo,local" for both)
+      AZDO_TAG="ralph"          # Tag to filter work items by
+      TASK_SOURCES="github"     # GitHub issues
+      GITHUB_TASK_LABEL="ralph" # Label to filter issues by
 
 Modern CLI Options (Phase 1.1):
     --output-format FORMAT  Set Claude output format: json or text (default: $CLAUDE_OUTPUT_FORMAT)
@@ -1667,6 +1882,7 @@ Examples:
     $0 --output-format text     # Use legacy text output format
     $0 --no-continue            # Disable session continuity
     $0 --session-expiry 48      # 48-hour session expiration
+    $0 --sync                   # Sync Azure DevOps/GitHub tasks to fix_plan.md
 
 HELPEOF
 }
@@ -1731,6 +1947,12 @@ while [[ $# -gt 0 ]]; do
             source "$SCRIPT_DIR/lib/date_utils.sh"
             reset_session "manual_reset_flag"
             echo -e "\033[0;32m✅ Session state reset successfully\033[0m"
+            exit 0
+            ;;
+        --sync)
+            # Sync tasks from external sources and exit
+            load_ralphrc || true
+            sync_tasks_from_sources
             exit 0
             ;;
         --circuit-status)

@@ -318,7 +318,7 @@ _parse_azdo_remote() {
 # check_azdo_available - Check if Azure DevOps CLI is available and configured
 #
 # Returns:
-#   0 - Azure DevOps available (az CLI installed, authenticated, DevOps remote detected)
+#   0 - Azure DevOps available (az CLI installed, authenticated, DevOps remote or env vars)
 #   1 - Not available
 #
 check_azdo_available() {
@@ -337,7 +337,12 @@ check_azdo_available() {
         return 1
     fi
 
-    # Check if in a git repo with Azure DevOps remote
+    # Check if org/project are available (either from env vars or git remote)
+    if [[ -n "${AZDO_ORG:-}" && -n "${AZDO_PROJECT:-}" ]]; then
+        return 0  # Explicitly configured, skip git remote check
+    fi
+
+    # Fall back to git remote detection
     if ! _parse_azdo_remote &>/dev/null; then
         return 1
     fi
